@@ -234,6 +234,9 @@ export default {
           }
           return json({ error: "Draw is completed but its result is unavailable" }, 409);
         }
+        if (settings?.status === "finalizing") {
+          return json({ error: "Legacy finalization lock requires administrator recovery" }, 409);
+        }
         if (!settings || settings.status !== "started") return json({ error: "Draw is not started" }, 409);
         const rows = await env.DB.prepare(
           "SELECT * FROM users WHERE participation_status = 'waiting_draw' ORDER BY id"
@@ -274,7 +277,7 @@ export default {
           total_weight: totalWeight,
         };
         const statements = [
-          env.DB.prepare("UPDATE draw_settings SET status = 'finalizing' WHERE id = 1 AND status = 'started' AND participant_limit = ? AND participant_limit = (SELECT COUNT(*) FROM users WHERE participation_status = 'waiting_draw')").bind(participants.length),
+          env.DB.prepare("UPDATE draw_settings SET status = 'finalizing' WHERE id = 1 AND status = 'started' AND draw_datetime = ? AND participant_limit = ? AND participant_limit = (SELECT COUNT(*) FROM users WHERE participation_status = 'waiting_draw')").bind(settings.draw_datetime, participants.length),
           env.DB.prepare(
             `INSERT INTO draw_rounds
              (id, status, draw_datetime, participant_limit, participant_count, total_weight,
