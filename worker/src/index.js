@@ -370,7 +370,7 @@ export default {
            ON CONFLICT(telegram_id) DO UPDATE SET
              username = excluded.username,
              first_name = excluded.first_name,
-             language_code = excluded.language_code,
+             language_code = COALESCE(users.language_code, excluded.language_code),
              updated_at = CURRENT_TIMESTAMP`,
         ).bind(
           telegramId,
@@ -428,7 +428,7 @@ export default {
     }
 
     if (url.pathname === "/api/history" && request.method === "GET") {
-      const limit = Math.min(50, Math.max(1, Number(url.searchParams.get("limit")) || 20));
+      const limit = Math.min(50, Math.max(1, Math.trunc(Number(url.searchParams.get("limit")) || 20)));
       const rows = await env.DB.prepare(
         `SELECT r.id, r.status, r.draw_datetime, r.participant_count,
                 r.total_weight, r.created_at, r.completed_at,
