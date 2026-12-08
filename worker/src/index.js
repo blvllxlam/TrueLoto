@@ -272,7 +272,7 @@ export default {
               winner_user_id, winner_telegram_id, created_at, started_at, completed_at, finalized_at,
               result_metadata_json)
              SELECT ?, 'completed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-             WHERE EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'finalizing')`
+             WHERE changes() = 1 AND EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'finalizing')`
           ).bind(roundId, settings.draw_datetime, settings.participant_limit, participants.length,
             totalWeight, winner.id, String(winner.telegram_id), now, now, now, now,
             JSON.stringify(drawResult)),
