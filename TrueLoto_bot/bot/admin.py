@@ -139,6 +139,17 @@ async def admin_actions(message: Message, state: FSMContext) -> None:
         except Exception as exc:
             await message.answer(f"Не удалось получить настройки розыгрыша: {exc}")
             return
+        if settings.status == "completed":
+            try:
+                result = run_test_draw()
+            except Exception as exc:
+                await message.answer(f"Не удалось получить сохранённый результат: {exc}")
+                return
+            await message.answer(
+                f"Сохранённый результат: победитель {result.winner_telegram_id}. "
+                f"Суммарный вес: {result.total_weight}. Повторная рассылка не выполнялась."
+            )
+            return
         if settings.status not in {"not_started", "started"}:
             await message.answer(
                 "Этот раунд уже завершён или подводятся итоги. Чтобы подготовить следующий "
