@@ -245,16 +245,7 @@ export default {
         const winner = participants[winnerIndex];
         const now = new Date().toISOString();
         const roundId = Date.now() * 1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 1000);
-        // Claim the draw in a standalone conditional update. Only one concurrent
-        // request can move the state from started to finalizing.
-        const claim = await env.DB.prepare(
-          "UPDATE draw_settings SET status = 'finalizing' WHERE id = 1 AND status = 'started'"
-        ).run();
-        if (claim.meta.changes !== 1) {
-          return json({ error: "Draw is already being finalized or is no longer started" }, 409);
-        }
-        // Read decliners only after claiming the round: new declines are now
-        // blocked by the started state, so this list cannot miss a late opt-out.
+        // Claim and finalize in the same atomic D1 batch; no durable intermediate lock.
         const declinedRows = await env.DB.prepare(
           "SELECT telegram_id, first_name, language_code FROM users WHERE participation_status = 'declined_for_karma' ORDER BY id"
         ).all();
@@ -274,6 +265,7 @@ export default {
           total_weight: totalWeight,
         };
         const statements = [
+          env.DB.prepare("UPDATE draw_settings SET status = 'finalizing' WHERE id = 1 AND status = 'started' AND participant_limit = ? AND participant_limit = (SELECT COUNT(*) FROM users WHERE participation_status = 'waiting_draw')").bind(participants.length),
           env.DB.prepare(
             `INSERT INTO draw_rounds
              (id, status, draw_datetime, participant_limit, participant_count, total_weight,
@@ -307,18 +299,15 @@ export default {
         // A declined prize applies only to the current round. Re-enable those
         // users after this draw so they can choose again in the next round.
         statements.push(env.DB.prepare(
-          "UPDATE users SET participation_status = 'not_participating', updated_at = CURRENT_TIMESTAMP WHERE participation_status = 'declined_for_karma'"
-        ));
+          "UPDATE users SET participation_status = 'not_participating', updated_at = CURRENT_TIMESTAMP WHERE participation_status = 'declined_for_karma' AND EXISTS (SELECT 1 FROM draw_rounds WHERE id = ?)"
+        ).bind(roundId));
         statements.push(env.DB.prepare(
-          "UPDATE draw_settings SET status = 'completed' WHERE id = 1 AND status = 'finalizing'"
-        ));
+          "UPDATE draw_settings SET status = 'completed' WHERE id = 1 AND status = 'finalizing' AND EXISTS (SELECT 1 FROM draw_rounds WHERE id = ?)"
+        ).bind(roundId));
 
         try {
           await env.DB.batch(statements);
         } catch (error) {
-          await env.DB.prepare(
-            "UPDATE draw_settings SET status = 'started' WHERE id = 1 AND status = 'finalizing'"
-          ).run();
           return json({ error: "Draw finalization failed", detail: String(error) }, 409);
         }
         const finalized = await env.DB.prepare(
