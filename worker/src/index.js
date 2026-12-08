@@ -159,8 +159,9 @@ export default {
         const value = String(body.value ?? "");
         if (value.length > 100) return json({ error: "Value too long" }, 400);
         const result = await env.DB.prepare(
-          `UPDATE users SET ${body.field} = ?, updated_at = CURRENT_TIMESTAMP WHERE telegram_id = ?`
-        ).bind(value, String(body.telegram_id)).run();
+          `UPDATE users SET ${body.field} = ?, updated_at = CURRENT_TIMESTAMP WHERE telegram_id = ?
+           AND (? = 'language_code' OR EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'not_started'))`
+        ).bind(value, String(body.telegram_id), body.field).run();
         return json({ ok: result.meta.changes > 0 });
       }
 
@@ -203,9 +204,9 @@ export default {
 
       if (url.pathname === "/internal/draw/start" && request.method === "POST") {
         const result = await env.DB.prepare(
-          "UPDATE draw_settings SET status = 'started' WHERE id = 1 AND status = 'not_started'"
+          "UPDATE draw_settings SET status = 'started' WHERE id = 1 AND status = 'not_started' AND draw_datetime IS NOT NULL AND participant_limit > 0 AND participant_limit = (SELECT COUNT(*) FROM users WHERE participation_status = 'waiting_draw')"
         ).run();
-        if (!result.meta.changes) return json({ error: "Draw is already started, finalizing, completed, or settings are missing" }, 409);
+        if (!result.meta.changes) return json({ error: "Draw cannot start: check status, date, and participant count" }, 409);
         return json({ ok: true });
       }
 
