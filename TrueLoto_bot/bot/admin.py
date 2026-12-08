@@ -171,6 +171,12 @@ async def admin_actions(message: Message, state: FSMContext) -> None:
             except Exception as exc:
                 await message.answer(f"Не удалось завершить розыгрыш. Можно повторить попытку: {exc}")
                 return
+            if result.replayed:
+                await message.answer(
+                    f"Розыгрыш уже завершён. Победитель: {result.winner_telegram_id}. "
+                    "Повторная рассылка не выполнялась."
+                )
+                return
             for participant in result.participants:
                 texts = text_for(participant.language_code)
                 result_text = (
