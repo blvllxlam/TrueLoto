@@ -283,7 +283,7 @@ export default {
           statements.push(env.DB.prepare(
             `INSERT INTO draw_participants (draw_round_id, user_id, weight, status, joined_at)
              SELECT ?, ?, ?, 'completed', ?
-             WHERE EXISTS (SELECT 1 FROM draw_rounds WHERE id = ?)`
+             WHERE EXISTS (SELECT 1 FROM draw_rounds WHERE id = ?) AND EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'finalizing')`
           ).bind(roundId, u.id, weights[i], now, roundId));
           statements.push(env.DB.prepare(
             `UPDATE users SET
@@ -293,7 +293,7 @@ export default {
               losses_count = CASE WHEN id = ? THEN 0 ELSE losses_count + 1 END,
               updated_at = CURRENT_TIMESTAMP
              WHERE id = ? AND participation_status = 'waiting_draw'
-               AND EXISTS (SELECT 1 FROM draw_rounds WHERE id = ?)`
+               AND EXISTS (SELECT 1 FROM draw_rounds WHERE id = ?) AND EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'finalizing')`
           ).bind(Math.round(weights[i] / totalWeight * 10000), winner.id, winner.id, u.id, roundId));
         }
         // A declined prize applies only to the current round. Re-enable those
@@ -306,7 +306,10 @@ export default {
         ).bind(roundId));
 
         try {
-          await env.DB.batch(statements);
+          const results = await env.DB.batch(statements);
+          if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) {
+            return json({ error: "Draw was already finalized or changed" }, 409);
+          }
         } catch (error) {
           return json({ error: "Draw finalization failed", detail: String(error) }, 409);
         }
