@@ -158,6 +158,12 @@ export default {
         if (!body?.telegram_id || !allowed.has(body.field)) return json({ error: "Invalid update" }, 400);
         const value = String(body.value ?? "");
         if (value.length > 100) return json({ error: "Value too long" }, 400);
+        if (body.field === "participation_status") {
+          return json({ error: "Use the participation endpoint" }, 400);
+        }
+        if (body.field === "payment_status" && value !== "not_paid") {
+          return json({ error: "Real payments are disabled in test mode" }, 400);
+        }
         const result = await env.DB.prepare(
           `UPDATE users SET ${body.field} = ?, updated_at = CURRENT_TIMESTAMP WHERE telegram_id = ?
            AND (? = 'language_code' OR EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'not_started'))`
@@ -175,7 +181,10 @@ export default {
         if (!body || !["draw_datetime", "participant_limit"].includes(body.field)) {
           return json({ error: "Invalid setting" }, 400);
         }
-        if (body.field === "participant_limit" && (!Number.isInteger(body.value) || body.value < 1)) {
+        if (body.field === "draw_datetime" && (typeof body.value !== "string" || !Number.isFinite(Date.parse(body.value)))) {
+          return json({ error: "Invalid draw date" }, 400);
+        }
+        if (body.field === "participant_limit" && (!Number.isSafeInteger(body.value) || body.value < 1)) {
           return json({ error: "participant_limit must be a positive integer" }, 400);
         }
         const result = await env.DB.prepare(
