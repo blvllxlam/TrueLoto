@@ -150,7 +150,7 @@ async def admin_actions(message: Message, state: FSMContext) -> None:
                 f"Суммарный вес: {result.total_weight}. Повторная рассылка не выполнялась."
             )
             return
-        if settings.status not in {"not_started", "started"}:
+        if settings.status not in {"not_started", "started", "finalizing"}:
             await message.answer(
                 "Этот раунд уже завершён или подводятся итоги. Чтобы подготовить следующий "
                 "раунд, установите новую дату или лимит участников."
