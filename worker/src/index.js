@@ -319,7 +319,7 @@ export default {
         // A declined prize applies only to the current round. Re-enable those
         // users after this draw so they can choose again in the next round.
         statements.push(env.DB.prepare(
-          "UPDATE users SET participation_status = 'not_participating', updated_at = CURRENT_TIMESTAMP WHERE participation_status = 'declined_for_karma' AND EXISTS (SELECT 1 FROM draw_rounds WHERE id = ?)"
+          "UPDATE users SET participation_status = 'not_participating', updated_at = CURRENT_TIMESTAMP WHERE participation_status = 'declined_for_karma' AND EXISTS (SELECT 1 FROM draw_rounds WHERE id = ?) AND EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'finalizing')"
         ).bind(roundId));
         statements.push(env.DB.prepare(
           "UPDATE draw_settings SET status = 'completed' WHERE id = 1 AND status = 'finalizing' AND EXISTS (SELECT 1 FROM draw_rounds WHERE id = ?)"
@@ -331,7 +331,8 @@ export default {
             return json({ error: "Draw was already finalized or changed" }, 409);
           }
         } catch (error) {
-          return json({ error: "Draw finalization failed", detail: String(error) }, 409);
+          console.error("Draw finalization failed", error);
+          return json({ error: "Draw finalization failed" }, 409);
         }
         const finalized = await env.DB.prepare(
           "SELECT id FROM draw_rounds WHERE id = ?"
