@@ -235,7 +235,15 @@ export default {
           return json({ error: "Draw is completed but its result is unavailable" }, 409);
         }
         if (settings?.status === "finalizing") {
-          return json({ error: "Legacy finalization lock requires administrator recovery" }, 409);
+          // Legacy code claimed this status outside the atomic result batch.
+          // Only recover when the original full participant set is still waiting.
+          const recovered = await env.DB.prepare(
+            "UPDATE draw_settings SET status = 'started' WHERE id = 1 AND status = 'finalizing' AND draw_datetime = ? AND participant_limit > 0 AND participant_limit = (SELECT COUNT(*) FROM users WHERE participation_status = 'waiting_draw')"
+          ).bind(settings.draw_datetime).run();
+          if (recovered.meta.changes !== 1) {
+            return json({ error: "Legacy finalization lock cannot be safely recovered" }, 409);
+          }
+          settings.status = "started";
         }
         if (!settings || settings.status !== "started") return json({ error: "Draw is not started" }, 409);
         const rows = await env.DB.prepare(
