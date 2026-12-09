@@ -36,6 +36,15 @@ class DrawStartTest(unittest.TestCase):
         self.db.execute("UPDATE draw_settings SET draw_datetime=NULL")
         self.assertEqual(self.db.execute(START).rowcount, 0)
 
+    def test_legacy_recovery(self):
+        self.join(1)
+        self.join(2)
+        self.db.execute("UPDATE draw_settings SET status='finalizing'")
+        sql = re.search(r'"(UPDATE draw_settings SET status = 'started' WHERE id = 1 AND status = 'finalizing'[^"]*)"', SOURCE).group(1)
+        self.assertEqual(self.db.execute(sql, ("wrong-date",)).rowcount, 0)
+        self.assertEqual(self.db.execute(sql, ("2026-12-31",)).rowcount, 1)
+        self.assertEqual(self.db.execute(sql, ("2026-12-31",)).rowcount, 0)
+
     def test_overfilled(self):
         for ident in range(3):
             self.join(ident)
