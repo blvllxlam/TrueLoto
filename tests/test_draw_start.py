@@ -45,6 +45,14 @@ class DrawStartTest(unittest.TestCase):
         self.assertEqual(self.db.execute(sql, ("2026-12-31",)).rowcount, 1)
         self.assertEqual(self.db.execute(sql, ("2026-12-31",)).rowcount, 0)
 
+    def test_recovery_rejects_incomplete_participant_set(self):
+        self.join(1)
+        self.db.execute("UPDATE draw_settings SET status='finalizing'")
+        sql = next(line.strip().strip('"') for line in SOURCE.splitlines()
+                   if line.strip().startswith('"UPDATE draw_settings SET status = \'started\' WHERE id = 1 AND status = \'finalizing\''))
+        self.assertEqual(self.db.execute(sql, ("2026-12-31",)).rowcount, 0)
+        self.assertEqual(self.db.execute("SELECT status FROM draw_settings").fetchone()[0], "finalizing")
+
     def test_overfilled(self):
         for ident in range(3):
             self.join(ident)
