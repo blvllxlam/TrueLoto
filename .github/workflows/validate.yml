@@ -72,3 +72,6 @@ jobs:
           db.executescript(Path("worker/schema.sql").read_text(encoding="utf-8"))
           print("D1 schema SQL is valid")
           PY
+
+      - name: Draw SQL regression tests
+        run: python -m unittest discover -s tests -v

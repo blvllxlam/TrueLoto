@@ -158,9 +158,16 @@ export default {
         if (!body?.telegram_id || !allowed.has(body.field)) return json({ error: "Invalid update" }, 400);
         const value = String(body.value ?? "");
         if (value.length > 100) return json({ error: "Value too long" }, 400);
+        if (body.field === "participation_status") {
+          return json({ error: "Use the participation endpoint" }, 400);
+        }
+        if (body.field === "payment_status" && value !== "not_paid") {
+          return json({ error: "Real payments are disabled in test mode" }, 400);
+        }
         const result = await env.DB.prepare(
-          `UPDATE users SET ${body.field} = ?, updated_at = CURRENT_TIMESTAMP WHERE telegram_id = ?`
-        ).bind(value, String(body.telegram_id)).run();
+          `UPDATE users SET ${body.field} = ?, updated_at = CURRENT_TIMESTAMP WHERE telegram_id = ?
+           AND (? = 'language_code' OR EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'not_started'))`
+        ).bind(value, String(body.telegram_id), body.field).run();
         return json({ ok: result.meta.changes > 0 });
       }
 
@@ -174,7 +181,10 @@ export default {
         if (!body || !["draw_datetime", "participant_limit"].includes(body.field)) {
           return json({ error: "Invalid setting" }, 400);
         }
-        if (body.field === "participant_limit" && (!Number.isInteger(body.value) || body.value < 1)) {
+        if (body.field === "draw_datetime" && (typeof body.value !== "string" || !Number.isFinite(Date.parse(body.value)))) {
+          return json({ error: "Invalid draw date" }, 400);
+        }
+        if (body.field === "participant_limit" && (!Number.isSafeInteger(body.value) || body.value < 1)) {
           return json({ error: "participant_limit must be a positive integer" }, 400);
         }
         const result = await env.DB.prepare(
@@ -203,9 +213,9 @@ export default {
 
       if (url.pathname === "/internal/draw/start" && request.method === "POST") {
         const result = await env.DB.prepare(
-          "UPDATE draw_settings SET status = 'started' WHERE id = 1 AND status = 'not_started'"
+          "UPDATE draw_settings SET status = 'started' WHERE id = 1 AND status = 'not_started' AND draw_datetime IS NOT NULL AND participant_limit > 0 AND participant_limit = (SELECT COUNT(*) FROM users WHERE participation_status = 'waiting_draw')"
         ).run();
-        if (!result.meta.changes) return json({ error: "Draw is already started, finalizing, completed, or settings are missing" }, 409);
+        if (!result.meta.changes) return json({ error: "Draw cannot start: check status, date, and participant count" }, 409);
         return json({ ok: true });
       }
 
@@ -223,6 +233,17 @@ export default {
             }
           }
           return json({ error: "Draw is completed but its result is unavailable" }, 409);
+        }
+        if (settings?.status === "finalizing") {
+          // Legacy code claimed this status outside the atomic result batch.
+          // Only recover when the original full participant set is still waiting.
+          const recovered = await env.DB.prepare(
+            "UPDATE draw_settings SET status = 'started' WHERE id = 1 AND status = 'finalizing' AND draw_datetime = ? AND participant_limit > 0 AND participant_limit = (SELECT COUNT(*) FROM users WHERE participation_status = 'waiting_draw')"
+          ).bind(settings.draw_datetime).run();
+          if (recovered.meta.changes !== 1) {
+            return json({ error: "Legacy finalization lock cannot be safely recovered" }, 409);
+          }
+          settings.status = "started";
         }
         if (!settings || settings.status !== "started") return json({ error: "Draw is not started" }, 409);
         const rows = await env.DB.prepare(
@@ -244,16 +265,7 @@ export default {
         const winner = participants[winnerIndex];
         const now = new Date().toISOString();
         const roundId = Date.now() * 1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 1000);
-        // Claim the draw in a standalone conditional update. Only one concurrent
-        // request can move the state from started to finalizing.
-        const claim = await env.DB.prepare(
-          "UPDATE draw_settings SET status = 'finalizing' WHERE id = 1 AND status = 'started'"
-        ).run();
-        if (claim.meta.changes !== 1) {
-          return json({ error: "Draw is already being finalized or is no longer started" }, 409);
-        }
-        // Read decliners only after claiming the round: new declines are now
-        // blocked by the started state, so this list cannot miss a late opt-out.
+        // Claim and finalize in the same atomic D1 batch; no durable intermediate lock.
         const declinedRows = await env.DB.prepare(
           "SELECT telegram_id, first_name, language_code FROM users WHERE participation_status = 'declined_for_karma' ORDER BY id"
         ).all();
@@ -273,13 +285,14 @@ export default {
           total_weight: totalWeight,
         };
         const statements = [
+          env.DB.prepare("UPDATE draw_settings SET status = 'finalizing' WHERE id = 1 AND status = 'started' AND draw_datetime = ? AND participant_limit = ? AND participant_limit = (SELECT COUNT(*) FROM users WHERE participation_status = 'waiting_draw')").bind(settings.draw_datetime, participants.length),
           env.DB.prepare(
             `INSERT INTO draw_rounds
              (id, status, draw_datetime, participant_limit, participant_count, total_weight,
               winner_user_id, winner_telegram_id, created_at, started_at, completed_at, finalized_at,
               result_metadata_json)
              SELECT ?, 'completed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-             WHERE EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'finalizing')`
+             WHERE changes() = 1 AND EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'finalizing')`
           ).bind(roundId, settings.draw_datetime, settings.participant_limit, participants.length,
             totalWeight, winner.id, String(winner.telegram_id), now, now, now, now,
             JSON.stringify(drawResult)),
@@ -290,7 +303,7 @@ export default {
           statements.push(env.DB.prepare(
             `INSERT INTO draw_participants (draw_round_id, user_id, weight, status, joined_at)
              SELECT ?, ?, ?, 'completed', ?
-             WHERE EXISTS (SELECT 1 FROM draw_rounds WHERE id = ?)`
+             WHERE EXISTS (SELECT 1 FROM draw_rounds WHERE id = ?) AND EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'finalizing')`
           ).bind(roundId, u.id, weights[i], now, roundId));
           statements.push(env.DB.prepare(
             `UPDATE users SET
@@ -300,25 +313,26 @@ export default {
               losses_count = CASE WHEN id = ? THEN 0 ELSE losses_count + 1 END,
               updated_at = CURRENT_TIMESTAMP
              WHERE id = ? AND participation_status = 'waiting_draw'
-               AND EXISTS (SELECT 1 FROM draw_rounds WHERE id = ?)`
+               AND EXISTS (SELECT 1 FROM draw_rounds WHERE id = ?) AND EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'finalizing')`
           ).bind(Math.round(weights[i] / totalWeight * 10000), winner.id, winner.id, u.id, roundId));
         }
         // A declined prize applies only to the current round. Re-enable those
         // users after this draw so they can choose again in the next round.
         statements.push(env.DB.prepare(
-          "UPDATE users SET participation_status = 'not_participating', updated_at = CURRENT_TIMESTAMP WHERE participation_status = 'declined_for_karma'"
-        ));
+          "UPDATE users SET participation_status = 'not_participating', updated_at = CURRENT_TIMESTAMP WHERE participation_status = 'declined_for_karma' AND EXISTS (SELECT 1 FROM draw_rounds WHERE id = ?) AND EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'finalizing')"
+        ).bind(roundId));
         statements.push(env.DB.prepare(
-          "UPDATE draw_settings SET status = 'completed' WHERE id = 1 AND status = 'finalizing'"
-        ));
+          "UPDATE draw_settings SET status = 'completed' WHERE id = 1 AND status = 'finalizing' AND EXISTS (SELECT 1 FROM draw_rounds WHERE id = ?)"
+        ).bind(roundId));
 
         try {
-          await env.DB.batch(statements);
+          const results = await env.DB.batch(statements);
+          if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) {
+            return json({ error: "Draw was already finalized or changed" }, 409);
+          }
         } catch (error) {
-          await env.DB.prepare(
-            "UPDATE draw_settings SET status = 'started' WHERE id = 1 AND status = 'finalizing'"
-          ).run();
-          return json({ error: "Draw finalization failed", detail: String(error) }, 409);
+          console.error("Draw finalization failed", error);
+          return json({ error: "Draw finalization failed" }, 409);
         }
         const finalized = await env.DB.prepare(
           "SELECT id FROM draw_rounds WHERE id = ?"
@@ -380,7 +394,7 @@ export default {
            ON CONFLICT(telegram_id) DO UPDATE SET
              username = excluded.username,
              first_name = excluded.first_name,
-             language_code = excluded.language_code,
+             language_code = COALESCE(users.language_code, excluded.language_code),
              updated_at = CURRENT_TIMESTAMP`,
         ).bind(
           telegramId,
@@ -438,7 +452,7 @@ export default {
     }
 
     if (url.pathname === "/api/history" && request.method === "GET") {
-      const limit = Math.min(50, Math.max(1, Number(url.searchParams.get("limit")) || 20));
+      const limit = Math.min(50, Math.max(1, Math.trunc(Number(url.searchParams.get("limit")) || 20)));
       const rows = await env.DB.prepare(
         `SELECT r.id, r.status, r.draw_datetime, r.participant_count,
                 r.total_weight, r.created_at, r.completed_at,

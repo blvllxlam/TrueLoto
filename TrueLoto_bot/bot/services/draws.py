@@ -19,6 +19,7 @@ class DrawResult:
     participants: list[User]
     declined_users: list[User]
     total_weight: int
+    replayed: bool = False
 
 
 def _to_datetime(value: str | None) -> datetime | None:
@@ -74,7 +75,7 @@ def run_test_draw() -> DrawResult:
     ]
     return DrawResult(
         int(result["winner_telegram_id"]), participants, declined_users,
-        int(result["total_weight"]),
+        int(result["total_weight"]), bool(result.get("replayed", False)),
     )
 
 
