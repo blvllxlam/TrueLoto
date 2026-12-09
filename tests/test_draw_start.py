@@ -40,7 +40,7 @@ class DrawStartTest(unittest.TestCase):
         self.join(1)
         self.join(2)
         self.db.execute("UPDATE draw_settings SET status='finalizing'")
-        sql = re.search(r'"(UPDATE draw_settings SET status = 'started' WHERE id = 1 AND status = 'finalizing'[^"]*)"', SOURCE).group(1)
+        sql = next(line.strip().strip('"') for line in SOURCE.splitlines() if line.strip().startswith('"UPDATE draw_settings SET status = \'started\' WHERE id = 1 AND status = \'finalizing\''))
         self.assertEqual(self.db.execute(sql, ("wrong-date",)).rowcount, 0)
         self.assertEqual(self.db.execute(sql, ("2026-12-31",)).rowcount, 1)
         self.assertEqual(self.db.execute(sql, ("2026-12-31",)).rowcount, 0)
