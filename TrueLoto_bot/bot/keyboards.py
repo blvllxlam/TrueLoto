@@ -1,6 +1,7 @@
 import os
 
-from aiogram.types import KeyboardButton, ReplyKeyboardMarkup, WebAppInfo
+from aiogram.types import (InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton,
+                           ReplyKeyboardMarkup, WebAppInfo)
 
 from bot.texts import text_for
 
@@ -8,15 +9,8 @@ from bot.texts import text_for
 def main_keyboard(language_code: str | None, can_participate: bool = True) -> ReplyKeyboardMarkup:
     """Создаёт главное меню с кнопкой запуска Telegram Mini App."""
     texts = text_for(language_code)
-    mini_app_url = os.getenv(
-        "MINI_APP_URL",
-        "https://mini-app.trueloto-mini-app.pages.dev",
-    )
     keyboard = [
-        [KeyboardButton(
-            text=texts["open_app"],
-            web_app=WebAppInfo(url=mini_app_url),
-        )],
+        [KeyboardButton(text=texts["open_app"])],
         [KeyboardButton(text=texts["status"])],
         [KeyboardButton(text=texts["rules"])],
         [KeyboardButton(text=texts["language_selection"])],
@@ -42,3 +36,11 @@ def participation_keyboard(language_code: str | None) -> ReplyKeyboardMarkup:
         ],
         resize_keyboard=True,
     )
+
+
+def mini_app_keyboard(language_code: str | None) -> InlineKeyboardMarkup:
+    """Launch with signed Telegram initData via an inline Web App button."""
+    url = os.getenv("MINI_APP_URL") or "https://snowy-union-1f23.b-lvl-lxl-am-a7b.workers.dev/"
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text=text_for(language_code)["open_app"], web_app=WebAppInfo(url=url),
+    )]])
