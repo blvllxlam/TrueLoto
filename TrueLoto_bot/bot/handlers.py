@@ -4,6 +4,7 @@ from aiogram.types import Message
 
 from bot.keyboards import (
     main_keyboard,
+    mini_app_keyboard,
     participation_keyboard,
 )
 from bot.services.draws import get_draw_settings
@@ -80,6 +81,15 @@ async def choose_language(message: Message) -> None:
             language_code, can_participate(user.participation_status) if user else True
         ),
     )
+
+
+@router.message(lambda message: message.text in {value["open_app"] for value in TEXTS.values()})
+async def open_mini_app(message: Message) -> None:
+    """Send an inline launch button in the private bot chat."""
+    if message.chat.type != "private":
+        return
+    language_code = get_message_language(message)
+    await message.answer(text_for(language_code)["open_app"], reply_markup=mini_app_keyboard(language_code))
 
 
 @router.message(lambda message: message.text in {value["participate"] for value in TEXTS.values()})
