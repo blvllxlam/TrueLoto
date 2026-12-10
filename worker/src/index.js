@@ -154,7 +154,7 @@ export default {
 
       if (url.pathname === "/internal/users/update" && request.method === "POST") {
         const body = await readBody();
-        const allowed = new Set(["language_code", "participation_status", "payment_status"]);
+        const allowed = new Set(["language_code"]);
         if (!body?.telegram_id || !allowed.has(body.field)) return json({ error: "Invalid update" }, 400);
         const value = String(body.value ?? "");
         if (value.length > 100) return json({ error: "Value too long" }, 400);
@@ -176,6 +176,9 @@ export default {
         }
         if (body.field === "participant_limit" && (!Number.isInteger(body.value) || body.value < 1)) {
           return json({ error: "participant_limit must be a positive integer" }, 400);
+        }
+        if (body.field === "draw_datetime" && (typeof body.value !== "string" || !Number.isFinite(Date.parse(body.value)))) {
+          return json({ error: "draw_datetime must be a valid date" }, 400);
         }
         const result = await env.DB.prepare(
           `UPDATE draw_settings
@@ -203,14 +206,20 @@ export default {
 
       if (url.pathname === "/internal/draw/start" && request.method === "POST") {
         const result = await env.DB.prepare(
-          "UPDATE draw_settings SET status = 'started' WHERE id = 1 AND status = 'not_started'"
+          `UPDATE draw_settings SET status = 'started'
+           WHERE id = 1 AND status = 'not_started' AND draw_datetime IS NOT NULL
+             AND participant_limit > 0 AND participant_limit = (
+               SELECT COUNT(*) FROM users WHERE participation_status = 'waiting_draw'
+             )`
         ).run();
-        if (!result.meta.changes) return json({ error: "Draw is already started, finalizing, completed, or settings are missing" }, 409);
+        if (!result.meta.changes) return json({ error: "Draw cannot start: registration must be open, date configured and participant limit reached" }, 409);
         return json({ ok: true });
       }
 
       if (url.pathname === "/internal/draw/run" && request.method === "POST") {
-        const settings = await env.DB.prepare("SELECT * FROM draw_settings WHERE id = 1").first();
+        const settings = await env.DB.prepare(`SELECT draw_settings.*,
+          (SELECT COALESCE(MAX(id), 0) FROM draw_rounds) AS previous_round_id
+          FROM draw_settings WHERE id = 1`).first();
         if (settings?.status === "completed") {
           const previous = await env.DB.prepare(
             "SELECT result_metadata_json FROM draw_rounds WHERE status = 'completed' ORDER BY id DESC LIMIT 1"
@@ -244,16 +253,8 @@ export default {
         const winner = participants[winnerIndex];
         const now = new Date().toISOString();
         const roundId = Date.now() * 1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 1000);
-        // Claim the draw in a standalone conditional update. Only one concurrent
-        // request can move the state from started to finalizing.
-        const claim = await env.DB.prepare(
-          "UPDATE draw_settings SET status = 'finalizing' WHERE id = 1 AND status = 'started'"
-        ).run();
-        if (claim.meta.changes !== 1) {
-          return json({ error: "Draw is already being finalized or is no longer started" }, 409);
-        }
-        // Read decliners only after claiming the round: new declines are now
-        // blocked by the started state, so this list cannot miss a late opt-out.
+        // The started state freezes participation. All finalization writes below
+        // commit in one D1 batch, so an interrupted request cannot leave a lock.
         const declinedRows = await env.DB.prepare(
           "SELECT telegram_id, first_name, language_code FROM users WHERE participation_status = 'declined_for_karma' ORDER BY id"
         ).all();
@@ -279,10 +280,13 @@ export default {
               winner_user_id, winner_telegram_id, created_at, started_at, completed_at, finalized_at,
               result_metadata_json)
              SELECT ?, 'completed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-             WHERE EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'finalizing')`
+             WHERE EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'started'
+                AND draw_datetime = ? AND participant_limit = ?)
+                AND (SELECT COALESCE(MAX(id), 0) FROM draw_rounds) = ?`
           ).bind(roundId, settings.draw_datetime, settings.participant_limit, participants.length,
             totalWeight, winner.id, String(winner.telegram_id), now, now, now, now,
-            JSON.stringify(drawResult)),
+            JSON.stringify(drawResult), settings.draw_datetime, settings.participant_limit,
+            settings.previous_round_id),
         ];
 
         for (let i = 0; i < participants.length; i++) {
@@ -306,24 +310,25 @@ export default {
         // A declined prize applies only to the current round. Re-enable those
         // users after this draw so they can choose again in the next round.
         statements.push(env.DB.prepare(
-          "UPDATE users SET participation_status = 'not_participating', updated_at = CURRENT_TIMESTAMP WHERE participation_status = 'declined_for_karma'"
-        ));
+          `UPDATE users SET participation_status = 'not_participating', updated_at = CURRENT_TIMESTAMP
+           WHERE participation_status = 'declined_for_karma'
+             AND EXISTS (SELECT 1 FROM draw_rounds WHERE id = ?)`
+        ).bind(roundId));
         statements.push(env.DB.prepare(
-          "UPDATE draw_settings SET status = 'completed' WHERE id = 1 AND status = 'finalizing'"
-        ));
+          `UPDATE draw_settings SET status = 'completed' WHERE id = 1 AND status = 'started'
+           AND EXISTS (SELECT 1 FROM draw_rounds WHERE id = ?)`
+        ).bind(roundId));
 
         try {
           await env.DB.batch(statements);
         } catch (error) {
-          await env.DB.prepare(
-            "UPDATE draw_settings SET status = 'started' WHERE id = 1 AND status = 'finalizing'"
-          ).run();
-          return json({ error: "Draw finalization failed", detail: String(error) }, 409);
+          console.error("Draw finalization failed", error);
+          return json({ error: "Draw finalization failed; retry to retrieve or complete the result" }, 503);
         }
         const finalized = await env.DB.prepare(
           "SELECT id FROM draw_rounds WHERE id = ?"
         ).bind(roundId).first();
-        if (!finalized) return json({ error: "Draw was already finalized by another request" }, 409);
+        if (!finalized) return json({ error: "Draw changed or was finalized by another request; refresh and retry" }, 409);
 
         return json(drawResult);
       }
@@ -337,7 +342,7 @@ export default {
         }
         if (action === "join") {
           const result = await env.DB.prepare(
-            "UPDATE users SET participation_status = 'waiting_draw', payment_status = 'not_paid', participation_amount_minor = 0, updated_at = CURRENT_TIMESTAMP WHERE telegram_id = ? AND participation_status = 'not_participating' AND EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'not_started' AND participant_limit IS NOT NULL AND participant_limit > (SELECT COUNT(*) FROM users WHERE participation_status = 'waiting_draw'))"
+            "UPDATE users SET participation_status = 'waiting_draw', payment_status = 'not_paid', participation_amount_minor = 0, updated_at = CURRENT_TIMESTAMP WHERE telegram_id = ? AND participation_status = 'not_participating' AND EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'not_started' AND draw_datetime IS NOT NULL AND participant_limit IS NOT NULL AND participant_limit > (SELECT COUNT(*) FROM users WHERE participation_status = 'waiting_draw'))"
           ).bind(id).run();
           if (result.meta.changes === 1) {
             const settings = await env.DB.prepare("SELECT draw_datetime, participant_limit FROM draw_settings WHERE id = 1").first();
@@ -346,7 +351,7 @@ export default {
           }
         } else {
           const result = await env.DB.prepare(
-            "UPDATE users SET participation_status = 'declined_for_karma', payment_status = 'not_paid', participation_amount_minor = 0, updated_at = CURRENT_TIMESTAMP WHERE telegram_id = ? AND participation_status = 'not_participating' AND EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'not_started' AND participant_limit IS NOT NULL)"
+            "UPDATE users SET participation_status = 'declined_for_karma', payment_status = 'not_paid', participation_amount_minor = 0, updated_at = CURRENT_TIMESTAMP WHERE telegram_id = ? AND participation_status = 'not_participating' AND EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'not_started' AND draw_datetime IS NOT NULL AND participant_limit IS NOT NULL)"
           ).bind(id).run();
           if (result.meta.changes === 1) return json({ ok: true, action, status: "declined_for_karma" });
         }
@@ -354,8 +359,8 @@ export default {
         if (!user) return json({ error: "User not found" }, 404);
         if (user.participation_status === "waiting_draw") return json({ error: "Вы уже участвуете в текущем розыгрыше." }, 409);
         if (user.participation_status === "declined_for_karma") return json({ error: "Вы уже отказались от участия в этом раунде." }, 409);
-        const settings = await env.DB.prepare("SELECT participant_limit, status FROM draw_settings WHERE id = 1").first();
-        if (!settings || !settings.participant_limit) return json({ error: "Администратор ещё не настроил розыгрыш." }, 409);
+        const settings = await env.DB.prepare("SELECT draw_datetime, participant_limit, status FROM draw_settings WHERE id = 1").first();
+        if (!settings || !settings.draw_datetime || !settings.participant_limit) return json({ error: "Администратор ещё не настроил розыгрыш." }, 409);
         if (settings.status !== "not_started") return json({ error: "Регистрация участников на этот розыгрыш закрыта." }, 409);
         const count = await env.DB.prepare("SELECT COUNT(*) AS count FROM users WHERE participation_status = 'waiting_draw'").first();
         return json({ error: `Свободных мест нет (${count.count}/${settings.participant_limit}).` }, 409);
@@ -380,7 +385,7 @@ export default {
            ON CONFLICT(telegram_id) DO UPDATE SET
              username = excluded.username,
              first_name = excluded.first_name,
-             language_code = excluded.language_code,
+             language_code = COALESCE(users.language_code, excluded.language_code),
              updated_at = CURRENT_TIMESTAMP`,
         ).bind(
           telegramId,
@@ -479,7 +484,7 @@ export default {
       if (!["join", "decline"].includes(action)) return json({ error: "Invalid participation action" }, 400);
       if (action === "join") {
         const result = await env.DB.prepare(
-          "UPDATE users SET participation_status = 'waiting_draw', payment_status = 'not_paid', participation_amount_minor = 0, updated_at = CURRENT_TIMESTAMP WHERE telegram_id = ? AND participation_status = 'not_participating' AND EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'not_started' AND participant_limit IS NOT NULL AND participant_limit > (SELECT COUNT(*) FROM users WHERE participation_status = 'waiting_draw'))"
+          "UPDATE users SET participation_status = 'waiting_draw', payment_status = 'not_paid', participation_amount_minor = 0, updated_at = CURRENT_TIMESTAMP WHERE telegram_id = ? AND participation_status = 'not_participating' AND EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'not_started' AND draw_datetime IS NOT NULL AND participant_limit IS NOT NULL AND participant_limit > (SELECT COUNT(*) FROM users WHERE participation_status = 'waiting_draw'))"
         ).bind(telegramId).run();
         if (result.meta.changes === 1) {
           const [settings, count] = await Promise.all([
@@ -490,15 +495,15 @@ export default {
         }
       } else {
         const result = await env.DB.prepare(
-          "UPDATE users SET participation_status = 'declined_for_karma', payment_status = 'not_paid', participation_amount_minor = 0, updated_at = CURRENT_TIMESTAMP WHERE telegram_id = ? AND participation_status = 'not_participating' AND EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'not_started' AND participant_limit IS NOT NULL)"
+          "UPDATE users SET participation_status = 'declined_for_karma', payment_status = 'not_paid', participation_amount_minor = 0, updated_at = CURRENT_TIMESTAMP WHERE telegram_id = ? AND participation_status = 'not_participating' AND EXISTS (SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'not_started' AND draw_datetime IS NOT NULL AND participant_limit IS NOT NULL)"
         ).bind(telegramId).run();
         if (result.meta.changes === 1) return json({ ok: true, status: "declined_for_karma", test_mode: true });
       }
       const user = await env.DB.prepare("SELECT participation_status FROM users WHERE telegram_id = ?").bind(telegramId).first();
       if (user?.participation_status === "waiting_draw") return json({ error: "Вы уже участвуете в текущем розыгрыше." }, 409);
       if (user?.participation_status === "declined_for_karma") return json({ error: "Вы уже отказались от участия в этом раунде." }, 409);
-      const settings = await env.DB.prepare("SELECT participant_limit, status FROM draw_settings WHERE id = 1").first();
-      if (!settings || !settings.participant_limit) return json({ error: "Администратор ещё не настроил розыгрыш." }, 409);
+      const settings = await env.DB.prepare("SELECT draw_datetime, participant_limit, status FROM draw_settings WHERE id = 1").first();
+      if (!settings || !settings.draw_datetime || !settings.participant_limit) return json({ error: "Администратор ещё не настроил розыгрыш." }, 409);
       if (settings.status !== "not_started") return json({ error: "Регистрация участников на этот розыгрыш закрыта." }, 409);
       const count = await env.DB.prepare("SELECT COUNT(*) AS count FROM users WHERE participation_status = 'waiting_draw'").first();
       return json({ error: `Свободных мест нет (${count.count}/${settings.participant_limit}).` }, 409);
