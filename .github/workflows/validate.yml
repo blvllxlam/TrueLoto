@@ -27,6 +27,9 @@ jobs:
       - name: Check Worker JavaScript syntax
         run: node --check worker/src/index.js
 
+      - name: Test draw lifecycle and transaction rollback
+        run: node --test worker/draw.test.mjs
+
       - name: Check Mini App JavaScript syntax
         run: |
           python - <<'PY'
