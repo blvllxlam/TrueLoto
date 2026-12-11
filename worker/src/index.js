@@ -310,6 +310,9 @@ export default {
                AND EXISTS (SELECT 1 FROM draw_rounds WHERE id = ?)`
           ).bind(Math.round(weights[i] / totalWeight * 10000), winner.id, winner.id, u.id, roundId));
         }
+        for (const p of [...drawResult.participants, ...drawResult.declined_users]) {
+          statements.push(env.DB.prepare("INSERT INTO draw_notifications (round_id, telegram_id, language_code, kind) VALUES (?, ?, ?, ?)").bind(roundId,p.telegram_id,p.language_code || "ru",p.is_winner === undefined ? "draw_finished" : p.is_winner ? "draw_winner" : "draw_not_winner"));
+        }
         // A declined prize applies only to the current round. Re-enable those
         // users after this draw so they can choose again in the next round.
         statements.push(env.DB.prepare(
