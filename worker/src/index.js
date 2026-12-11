@@ -1,4 +1,4 @@
-import { telegramWebhook } from "./telegram.js";
+import { telegramWebhook, deliverNotifications } from "./telegram.js";
 const TEST_RULES =
   "Правила TrueLoto будут опубликованы перед запуском первого раунда. Сейчас Mini App находится в тестовом режиме. Платежи не принимаются.";
 
@@ -74,6 +74,7 @@ async function requireTelegramUser(request, env) {
 }
 
 export default {
+  async scheduled(event, env, ctx) { ctx.waitUntil(deliverNotifications(env)); },
   async fetch(request, env) {
     if (request.method === "OPTIONS") {
       return new Response(null, {
