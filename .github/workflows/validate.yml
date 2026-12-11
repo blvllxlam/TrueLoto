@@ -30,6 +30,9 @@ jobs:
       - name: Test draw lifecycle and transaction rollback
         run: node --test worker/draw.test.mjs
 
+      - name: Test Telegram webhook
+        run: node --test worker/telegram.test.mjs
+
       - name: Check Mini App JavaScript syntax
         run: |
           python - <<'PY'
