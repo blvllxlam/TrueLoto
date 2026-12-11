@@ -80,13 +80,7 @@ export async function telegramWebhook(request, env, api) {
         const {settings}=await call("draw/settings");
         if(settings.status==="not_started") await call("draw/start",{});
         const result=await call("draw/run",{});
-        if (!result.replayed) {
-          for (const p of [...result.participants,...result.declined_users]) {
-            const texts=TEXTS[p.language_code]||TEXTS.ru;
-            try {await send(p.is_winner===undefined?texts.draw_finished:p.is_winner?texts.draw_winner:texts.draw_not_winner,menu(texts,"not_participating"),p.telegram_id);}
-            catch {console.error("Draw notification delivery failed");}
-          }
-        }
+        await deliverNotifications(env);
         await send("Результат: "+result.winner_telegram_id);
         } catch (error) { if (error.status >= 400 && error.status < 500) await send(error.message); else throw error; }
       } else await send("Используйте /admin.");
@@ -95,5 +89,22 @@ export async function telegramWebhook(request, env, api) {
   } catch {
     console.error("Telegram webhook processing failed");
     return new Response("Retry",{status:503});
+  }
+}
+
+export async function deliverNotifications(env) {
+  const now = Date.now();
+  const {results} = await env.DB.prepare("SELECT * FROM draw_notifications WHERE delivered_at IS NULL AND lease_until <= ? ORDER BY round_id LIMIT 30").bind(now).all();
+  for (const p of results) {
+    const lease = Date.now()+120000;
+    const claim = await env.DB.prepare("UPDATE draw_notifications SET lease_until=? WHERE round_id=? AND telegram_id=? AND delivered_at IS NULL AND lease_until<=?").bind(lease,p.round_id,p.telegram_id,Date.now()).run();
+    if (claim.meta.changes !== 1) continue;
+    try {
+      const t=TEXTS[p.language_code]||TEXTS.ru;
+      const response=await fetch("https://api.telegram.org/bot"+env.BOT_TOKEN+"/sendMessage",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({chat_id:p.telegram_id,text:t[p.kind]||t.draw_finished}),signal:AbortSignal.timeout(10000)});
+      const result=await response.json();
+      if ((!response.ok || !result.ok) && result.error_code!==403) continue;
+      await env.DB.prepare("UPDATE draw_notifications SET delivered_at=CURRENT_TIMESTAMP WHERE round_id=? AND telegram_id=? AND lease_until=?").bind(p.round_id,p.telegram_id,lease).run();
+    } catch { console.error("Notification delivery will retry"); }
   }
 }
