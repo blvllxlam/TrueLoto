@@ -1,3 +1,4 @@
+import { telegramWebhook, deliverNotifications } from "./telegram.js";
 const TEST_RULES =
   "Правила TrueLoto будут опубликованы перед запуском первого раунда. Сейчас Mini App находится в тестовом режиме. Платежи не принимаются.";
 
@@ -29,7 +30,7 @@ async function hmac(keyBytes, message) {
   return new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message)));
 }
 
-async function validateTelegramInitData(initData, botToken) {
+export async function validateTelegramInitData(initData, botToken) {
   if (!initData || !botToken) return null;
 
   const params = new URLSearchParams(initData);
@@ -46,7 +47,7 @@ async function validateTelegramInitData(initData, botToken) {
     .map(([key, value]) => `${key}=${value}`)
     .join("\n");
 
-  const secretKey = await hmac(new TextEncoder().encode(botToken), "WebAppData");
+  const secretKey = await hmac(new TextEncoder().encode("WebAppData"), botToken);
   const calculatedHash = hex(await hmac(secretKey, dataCheckString));
 
   if (calculatedHash.length !== receivedHash.length) return null;
@@ -73,6 +74,7 @@ async function requireTelegramUser(request, env) {
 }
 
 export default {
+  async scheduled(event, env, ctx) { ctx.waitUntil(deliverNotifications(env)); },
   async fetch(request, env) {
     if (request.method === "OPTIONS") {
       return new Response(null, {
@@ -87,6 +89,7 @@ export default {
     }
 
     const url = new URL(request.url);
+    if (url.pathname === "/telegram/webhook") return telegramWebhook(request, env, req => this.fetch(req, env));
 
     if (url.pathname === "/api/health" && request.method === "GET") {
       return json({ ok: true, service: "trueloto-api", test_mode: true });
@@ -307,6 +310,9 @@ export default {
              WHERE id = ? AND participation_status = 'waiting_draw'
                AND EXISTS (SELECT 1 FROM draw_rounds WHERE id = ?)`
           ).bind(Math.round(weights[i] / totalWeight * 10000), winner.id, winner.id, u.id, roundId));
+        }
+        for (const p of [...drawResult.participants, ...drawResult.declined_users]) {
+          statements.push(env.DB.prepare("INSERT INTO draw_notifications (round_id, telegram_id, language_code, kind) VALUES (?, ?, ?, ?)").bind(roundId,p.telegram_id,p.language_code || "ru",p.is_winner === undefined ? "draw_finished" : p.is_winner ? "draw_winner" : "draw_not_winner"));
         }
         // A declined prize applies only to the current round. Re-enable those
         // users after this draw so they can choose again in the next round.

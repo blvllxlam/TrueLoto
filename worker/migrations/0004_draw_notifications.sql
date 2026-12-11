@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS draw_notifications (round_id INTEGER NOT NULL, telegram_id TEXT NOT NULL, language_code TEXT NOT NULL, kind TEXT NOT NULL, delivered_at TEXT, lease_until INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(round_id,telegram_id));

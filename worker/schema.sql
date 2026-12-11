@@ -96,3 +96,5 @@ CREATE INDEX IF NOT EXISTS idx_draw_participants_round_status
   ON draw_participants(draw_round_id, status);
 CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_created
   ON admin_audit_logs(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS draw_notifications (round_id INTEGER NOT NULL, telegram_id TEXT NOT NULL, language_code TEXT NOT NULL, kind TEXT NOT NULL, delivered_at TEXT, lease_until INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(round_id,telegram_id));

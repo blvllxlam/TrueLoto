@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import worker from "./src/index.js";
+import { deliverNotifications } from "./src/telegram.js";
 
 function fixture() {
   const sql = new DatabaseSync(":memory:");
@@ -49,11 +50,11 @@ function fixture() {
     }), env);
     return { status: response.status, data: await response.json() };
   }
-  return { sql, call, failNextBatch: () => { failBatch = true; } };
+  return { sql, call, env, failNextBatch: () => { failBatch = true; } };
 }
 
 test("registration prerequisites, atomic draw, retry and next round", async () => {
-  const { sql, call, failNextBatch } = fixture();
+  const { sql, call, env, failNextBatch } = fixture();
   const post = (path, body) => call("/internal/" + path, body);
   for (const id of ["100", "200", "300"]) {
     assert.equal((await post("users/upsert", { telegram_id: id, first_name: id })).status, 200);
@@ -75,6 +76,7 @@ test("registration prerequisites, atomic draw, retry and next round", async () =
   assert.equal((await post("draw/run")).status, 503);
   assert.equal(sql.prepare("SELECT status FROM draw_settings").get().status, "started");
   assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM draw_rounds").get().n, 0);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM draw_notifications").get().n, 0);
   assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM users WHERE participation_status = 'waiting_draw'").get().n, 2);
   const attempts = await Promise.all([post("draw/run"), post("draw/run")]);
   const completed = attempts.find(result => result.status === 200);
@@ -86,6 +88,21 @@ test("registration prerequisites, atomic draw, retry and next round", async () =
   assert.equal(replay.data.winner_telegram_id, completed.data.winner_telegram_id);
   assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM draw_rounds").get().n, 1);
   assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM draw_participants").get().n, 2);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM draw_notifications").get().n, 3);
+  const originalFetch = globalThis.fetch;
+  let sent = 0;
+  try {
+    globalThis.fetch = async () => { sent++; return Response.json({ok:false,error_code:429},{status:429}); };
+    await deliverNotifications(env);
+    assert.equal(sent,3);
+    assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM draw_notifications WHERE delivered_at IS NOT NULL").get().n,0);
+    sql.exec("UPDATE draw_notifications SET lease_until=0");
+    globalThis.fetch = async () => { sent++; return Response.json({ok:true}); };
+    await deliverNotifications(env);
+    await deliverNotifications(env);
+    assert.equal(sent,6);
+    assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM draw_notifications WHERE delivered_at IS NOT NULL").get().n,3);
+  } finally { globalThis.fetch = originalFetch; }
   assert.equal(sql.prepare("SELECT SUM(wins_count) AS n FROM users").get().n, 1);
   assert.equal(sql.prepare("SELECT SUM(losses_count) AS n FROM users").get().n, 1);
   assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM users WHERE participation_status = 'not_participating'").get().n, 3);
