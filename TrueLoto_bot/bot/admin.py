@@ -1,7 +1,8 @@
+import logging
 from datetime import datetime
 
 from aiogram import Router
-from aiogram.exceptions import TelegramForbiddenError
+from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -22,6 +23,7 @@ from bot.texts import text_for
 
 
 router = Router()
+logger = logging.getLogger(__name__)
 
 
 class DrawSetup(StatesGroup):
@@ -177,6 +179,7 @@ async def admin_actions(message: Message, state: FSMContext) -> None:
                     "Повторная рассылка не выполнялась."
                 )
                 return
+            failed_notifications = 0
             for participant in result.participants:
                 texts = text_for(participant.language_code)
                 result_text = (
@@ -191,7 +194,10 @@ async def admin_actions(message: Message, state: FSMContext) -> None:
                         reply_markup=main_keyboard(participant.language_code, True),
                     )
                 except TelegramForbiddenError:
-                    continue
+                    failed_notifications += 1
+                except TelegramAPIError:
+                    failed_notifications += 1
+                    logger.warning("Draw notification failed", exc_info=False)
             for declined_user in result.declined_users:
                 try:
                     await message.bot.send_message(
@@ -200,10 +206,14 @@ async def admin_actions(message: Message, state: FSMContext) -> None:
                         reply_markup=main_keyboard(declined_user.language_code, True),
                     )
                 except TelegramForbiddenError:
-                    continue
+                    failed_notifications += 1
+                except TelegramAPIError:
+                    failed_notifications += 1
+                    logger.warning("Draw notification failed", exc_info=False)
             await message.answer(
                 f"Тестовый розыгрыш завершён. Победитель: {result.winner_telegram_id}. "
-                f"Суммарный вес: {result.total_weight}."
+                f"Суммарный вес: {result.total_weight}. "
+                f"Не доставлено уведомлений: {failed_notifications}."
             )
 
 
