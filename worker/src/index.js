@@ -1,3 +1,4 @@
+import { telegramWebhook } from "./telegram.js";
 const TEST_RULES =
   "Правила TrueLoto будут опубликованы перед запуском первого раунда. Сейчас Mini App находится в тестовом режиме. Платежи не принимаются.";
 
@@ -87,6 +88,7 @@ export default {
     }
 
     const url = new URL(request.url);
+    if (url.pathname === "/telegram/webhook") return telegramWebhook(request, env, req => this.fetch(req, env));
 
     if (url.pathname === "/api/health" && request.method === "GET") {
       return json({ ok: true, service: "trueloto-api", test_mode: true });
