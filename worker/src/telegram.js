@@ -26,7 +26,7 @@ export async function telegramWebhook(request, env, api) {
         ...(body === undefined ? {} : {body:JSON.stringify(body)})
       }));
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "API error");
+      if (!response.ok) { const error = new Error(data.error || "API error"); error.status = response.status; throw error; }
       return data;
     };
     const send = async (text, markup, chat=id) => {
@@ -34,7 +34,8 @@ export async function telegramWebhook(request, env, api) {
         method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({chat_id:chat,text,...(markup?{reply_markup:markup}:{})})
       });
-      if (!response.ok) throw new Error("Telegram delivery failed");
+      const result = await response.json();
+      if (!response.ok || !result.ok) throw new Error("Telegram delivery failed");
     };
     const {user} = await call("users/upsert",{telegram_id:id,first_name:m.from.first_name || "Telegram",username:m.from.username,is_admin:admin});
     const t = TEXTS[user.language_code] || TEXTS.ru;
@@ -57,7 +58,7 @@ export async function telegramWebhook(request, env, api) {
       try {
         const result=await call("participation",{telegram_id:id,action:join?"join":"decline"});
         await send(join?t.waiting_draw.replace("{draw_datetime}",result.draw_datetime):t.decline_complete,menu(t,result.status));
-      } catch { await send("Participation unavailable / Участие недоступно"); }
+      } catch (error) { if (error.status >= 400 && error.status < 500) await send(error.message,menu(t,user.participation_status)); else throw error; }
     } else if (input === "/admin" || /^\/(date|limit|draw|users|settings)(?:\s|$)/.test(input)) {
       if (!admin) await send("Нет доступа.");
       else if (input === "/admin") await send("Админ-панель\n/settings — настройки\n/users — участники\n/date YYYY-MM-DDTHH:mm:ss+04:00 — дата\n/limit N — лимит\n/draw — розыгрыш");
