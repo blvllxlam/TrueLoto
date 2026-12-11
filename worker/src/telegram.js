@@ -1,6 +1,6 @@
 import { TEXTS } from "./bot-texts.js";
 
-const languages = {"🇷🇺 Русский":"ru","🇬🇧 English":"en","🇪🇸 Español":"es","🇦🇲 Հայերեն":"hy"};
+const languages = {"🇷🇺 Русский":"ru","🇬🇧 English":"en","🇪🇸 Español":"es","🇦🇲 Հայերեն":"hy","Русский":"ru","English":"en","Español":"es","Հայերեն":"hy"};
 const appUrl = "https://snowy-union-1f23.b-lvl-lxl-am-a7b.workers.dev/";
 export function authorized(request, env) {
   const a = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
@@ -41,7 +41,7 @@ export async function telegramWebhook(request, env, api) {
     const t = TEXTS[user.language_code] || TEXTS.ru;
     const keyboard = (rows) => ({keyboard:rows.map(row=>row.map(text=>({text}))),resize_keyboard:true});
     const menu = (texts, status) => keyboard([[texts.open_app],...(status==="not_participating"?[[texts.participate]]:[]),[texts.status,texts.rules],[texts.language_selection]]);
-    const languageMenu = keyboard([...Object.keys(languages).map(x=>[x]),[t.back]]);
+    const languageMenu = keyboard([...Object.keys(languages).slice(0,4).map(x=>[x]),[t.back]]);
     const matches = key => Object.values(TEXTS).some(x=>x[key]===input);
     if (input === "/myid") await send("Telegram ID: "+id);
     else if (input === "/start") await send(t.test_notice+"\n\n"+t.menu,user.language_code?menu(t,user.participation_status):languageMenu);
@@ -76,6 +76,7 @@ export async function telegramWebhook(request, env, api) {
         if (!Number.isSafeInteger(value)||value<1) await send("Введите положительное целое число.");
         else {await call("draw/settings",{field:"participant_limit",value});await send("Лимит сохранён.");}
       } else if (input === "/draw") {
+        try {
         const {settings}=await call("draw/settings");
         if(settings.status==="not_started") await call("draw/start",{});
         const result=await call("draw/run",{});
@@ -87,6 +88,7 @@ export async function telegramWebhook(request, env, api) {
           }
         }
         await send("Результат: "+result.winner_telegram_id);
+        } catch (error) { if (error.status >= 400 && error.status < 500) await send(error.message); else throw error; }
       } else await send("Используйте /admin.");
     } else await send(t.menu,menu(t,user.participation_status));
     return new Response("OK");
