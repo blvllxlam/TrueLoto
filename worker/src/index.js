@@ -92,6 +92,51 @@ export default {
       return json({ ok: true, service: "trueloto-api", test_mode: true });
     }
 
+
+    if (url.pathname === "/telegram/webhook" && request.method === "POST") {
+      const secret = env.TELEGRAM_WEBHOOK_SECRET;
+      const supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
+      if (!secret || supplied.length !== secret.length) return json({ error: "Unauthorized" }, 401);
+      let diff = 0;
+      for (let i = 0; i < secret.length; i++) diff |= secret.charCodeAt(i) ^ supplied.charCodeAt(i);
+      if (diff) return json({ error: "Unauthorized" }, 401);
+      let update;
+      try { update = await request.json(); } catch { return json({ error: "Invalid update" }, 400); }
+      const msg = update?.message;
+      if (!msg || msg.chat?.type !== "private" || !Number.isSafeInteger(msg.from?.id)) return json({ ok: true });
+      const id = String(msg.from.id);
+      const command = (msg.text || "").trim().split(/\s+/)[0].split("@")[0];
+      if (!["/start", "/myid", "/help"].includes(command)) return json({ ok: true });
+      if (!env.BOT_TOKEN) return json({ error: "Bot unavailable" }, 503);
+      if (command === "/start") {
+        await env.DB.batch([
+          env.DB.prepare(`INSERT INTO users (telegram_id, username, first_name, language_code)
+            VALUES (?, ?, ?, ?) ON CONFLICT(telegram_id) DO UPDATE SET
+            username = excluded.username, first_name = excluded.first_name, updated_at = CURRENT_TIMESTAMP`)
+            .bind(id, msg.from.username || null, msg.from.first_name || "Telegram user", (msg.from.language_code || "ru").slice(0, 2)),
+          env.DB.prepare("INSERT OR IGNORE INTO wallets (user_id, balance_minor) SELECT id, 0 FROM users WHERE telegram_id = ?").bind(id),
+        ]);
+      }
+      const ru = (msg.from.language_code || "ru").startsWith("ru");
+      const message = command === "/myid" ? `Telegram ID: ${id}` :
+        ru ? "TrueLoto — тестовый режим. Реальные платежи отключены." : "TrueLoto — test mode. Real payments are disabled.";
+      const payload = { chat_id: msg.chat.id, text: message };
+      if (command !== "/myid" && env.MINI_APP_URL && /^https:\/\//.test(env.MINI_APP_URL)) {
+        payload.reply_markup = { inline_keyboard: [[{ text: ru ? "Открыть TrueLoto" : "Open TrueLoto", web_app: { url: env.MINI_APP_URL } }]] };
+      }
+      try {
+        const response = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload),
+        });
+        const result = await response.json();
+        if (!response.ok || !result.ok) {
+          if (response.status === 403) return json({ ok: true });
+          return json({ error: "Telegram delivery failed" }, 502);
+        }
+      } catch { return json({ error: "Telegram delivery failed" }, 502); }
+      return json({ ok: true });
+    }
+
     if (!url.pathname.startsWith("/api/") && !url.pathname.startsWith("/internal/")) return json({ error: "Not found" }, 404);
 
     // Private bot-to-Worker API. Never expose BOT_API_SECRET to Mini App clients.
