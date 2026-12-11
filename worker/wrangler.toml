@@ -6,3 +6,6 @@ compatibility_date = "2026-10-18"
 binding = "DB"
 database_name = "trueloto-db"
 database_id = "951f8be7-22b8-44dc-9727-073dc4e725f4"
+
+[triggers]
+crons = ["* * * * *"]
