@@ -30,7 +30,7 @@ async function hmac(keyBytes, message) {
   return new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message)));
 }
 
-async function validateTelegramInitData(initData, botToken) {
+export async function validateTelegramInitData(initData, botToken) {
   if (!initData || !botToken) return null;
 
   const params = new URLSearchParams(initData);
@@ -47,7 +47,7 @@ async function validateTelegramInitData(initData, botToken) {
     .map(([key, value]) => `${key}=${value}`)
     .join("\n");
 
-  const secretKey = await hmac(new TextEncoder().encode(botToken), "WebAppData");
+  const secretKey = await hmac(new TextEncoder().encode("WebAppData"), botToken);
   const calculatedHash = hex(await hmac(secretKey, dataCheckString));
 
   if (calculatedHash.length !== receivedHash.length) return null;
