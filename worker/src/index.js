@@ -293,6 +293,7 @@ export default {
              SELECT ?, CASE WHEN EXISTS (
                 SELECT 1 FROM draw_settings WHERE id = 1 AND status = 'started'
                   AND draw_datetime = ? AND participant_limit = ?
+                  AND participant_limit = (SELECT COUNT(*) FROM users WHERE participation_status = 'waiting_draw')
               ) AND (SELECT COALESCE(MAX(id), 0) FROM draw_rounds) = ?
               THEN 'completed' ELSE NULL END, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?`
           ).bind(roundId, settings.draw_datetime, settings.participant_limit, settings.previous_round_id,
