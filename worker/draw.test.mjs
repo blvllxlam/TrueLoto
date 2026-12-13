@@ -101,3 +101,18 @@ test("registration prerequisites, atomic draw, retry and next round", async () =
   assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM draw_rounds").get().n, 2);
   assert.equal(sql.prepare("SELECT SUM(wins_count) AS n FROM users").get().n, 2);
 });
+
+test("legacy finalizing recovers only a complete participant set", async () => {
+  const { sql, call } = fixture();
+  sql.exec("UPDATE draw_settings SET status='finalizing', participant_limit=2, draw_datetime='2026-12-31'");
+  sql.exec("INSERT INTO users(telegram_id, first_name, participation_status) VALUES ('1','Test','waiting_draw')");
+  assert.equal((await call("/internal/draw/run")).status, 409);
+  assert.equal(sql.prepare("SELECT status FROM draw_settings").get().status, "finalizing");
+  sql.exec("INSERT INTO users(telegram_id, first_name, participation_status) VALUES ('2','Test','waiting_draw')");
+  const result = await call("/internal/draw/run");
+  assert.equal(result.status, 200);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM draw_rounds").get().n, 1);
+  assert.equal((await call("/internal/draw/run")).data.replayed, true);
+  assert.equal(sql.prepare("SELECT SUM(wins_count) AS n FROM users").get().n, 1);
+  sql.close();
+});
